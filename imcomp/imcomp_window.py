@@ -95,6 +95,24 @@ class EmptyIconProvider(QtWidgets.QFileIconProvider):
     def icon(self, _):
         return QtGui.QIcon()
 
+
+class FileSystemSortProxyModel(QtCore.QSortFilterProxyModel):
+    """Sort QFileSystemModel's displayed modification date chronologically."""
+
+    DATE_MODIFIED_COLUMN = 3
+
+    def lessThan(self, left, right):
+        if left.column() == self.DATE_MODIFIED_COLUMN:
+            model = self.sourceModel()
+            if isinstance(model, QtWidgets.QFileSystemModel):
+                left_date = model.fileInfo(left).lastModified()
+                right_date = model.fileInfo(right).lastModified()
+                if left_date != right_date:
+                    return left_date < right_date
+
+        return super().lessThan(left, right)
+
+
 class ImCompWindow(QtWidgets.QMainWindow):
 
     """
