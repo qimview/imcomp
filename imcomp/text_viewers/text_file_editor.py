@@ -163,6 +163,10 @@ class JsonSyntaxHighlighter(TextSyntaxHighlighter):
 class TextFileEditor(QtWidgets.QWidget):
     """A reusable UTF-8 text-file editor."""
 
+    _MIN_FONT_SIZE = 6.0
+    _MAX_FONT_SIZE = 32.0
+    _FONT_SIZE_STEP = 1.0
+
     file_changed = QtCore.Signal(str)
     modified_changed = QtCore.Signal(bool)
 
@@ -171,14 +175,79 @@ class TextFileEditor(QtWidgets.QWidget):
         self.editor = QtWidgets.QPlainTextEdit()
         self.editor.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
         self._set_editor_palette()
+        self._base_font = QtGui.QFont(self.editor.font())
+        self._base_font_size = max(self._base_font.pointSizeF(), self._MIN_FONT_SIZE)
+        self._font_size = self._base_font_size
         self.editor.document().modificationChanged.connect(self.modified_changed)
         self.highlighter = TextSyntaxHighlighter(self.editor.document())
 
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.editor)
+        self._layout = QtWidgets.QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        zoom_layout = QtWidgets.QHBoxLayout()
+        zoom_layout.setContentsMargins(0, 0, 0, 0)
+        zoom_layout.addStretch(1)
+        self._toolbar_layout = zoom_layout
+
+        self.zoom_out_button = QtWidgets.QToolButton(self)
+        self.zoom_out_button.setText("-")
+        self.zoom_out_button.setToolTip("Zoom out (Ctrl+-)")
+        self.zoom_out_button.setAccessibleName("Zoom out")
+        self.zoom_out_button.clicked.connect(self.zoom_out)
+        zoom_layout.addWidget(self.zoom_out_button)
+
+        self.zoom_reset_button = QtWidgets.QToolButton(self)
+        self.zoom_reset_button.setText("100%")
+        self.zoom_reset_button.setToolTip("Reset zoom (Ctrl+0)")
+        self.zoom_reset_button.setAccessibleName("Reset zoom")
+        self.zoom_reset_button.clicked.connect(self.reset_zoom)
+        zoom_layout.addWidget(self.zoom_reset_button)
+
+        self.zoom_in_button = QtWidgets.QToolButton(self)
+        self.zoom_in_button.setText("+")
+        self.zoom_in_button.setToolTip("Zoom in (Ctrl++)")
+        self.zoom_in_button.setAccessibleName("Zoom in")
+        self.zoom_in_button.clicked.connect(self.zoom_in)
+        zoom_layout.addWidget(self.zoom_in_button)
+
+        self._layout.addLayout(zoom_layout)
+        self._layout.addWidget(self.editor)
+        self.zoom_reset_button.setEnabled(False)
+        self.zoom_out_button.setEnabled(self._font_size > self._MIN_FONT_SIZE)
+        self.zoom_in_button.setEnabled(self._font_size < self._MAX_FONT_SIZE)
+
+        self._zoom_in_shortcut = QtGui.QShortcut(
+            QtGui.QKeySequence.StandardKey.ZoomIn, self.editor
+        )
+        self._zoom_in_shortcut.activated.connect(self.zoom_in)
+        self._zoom_out_shortcut = QtGui.QShortcut(
+            QtGui.QKeySequence.StandardKey.ZoomOut, self.editor
+        )
+        self._zoom_out_shortcut.activated.connect(self.zoom_out)
+        self._zoom_reset_shortcut = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+0"), self.editor)
+        self._zoom_reset_shortcut.activated.connect(self.reset_zoom)
 
         self._path: Optional[Path] = None
+
+    def zoom_in(self) -> None:
+        self._set_font_size(self._font_size + self._FONT_SIZE_STEP)
+
+    def zoom_out(self) -> None:
+        self._set_font_size(self._font_size - self._FONT_SIZE_STEP)
+
+    def reset_zoom(self) -> None:
+        self._set_font_size(self._base_font_size)
+
+    def _set_font_size(self, point_size: float) -> None:
+        self._font_size = min(max(point_size, self._MIN_FONT_SIZE), self._MAX_FONT_SIZE)
+        font = QtGui.QFont(self._base_font)
+        font.setPointSizeF(self._font_size)
+        self.editor.setFont(font)
+
+        zoom_percent = round(self._font_size / self._base_font_size * 100)
+        self.zoom_reset_button.setText(f"{zoom_percent}%")
+        self.zoom_reset_button.setEnabled(self._font_size != self._base_font_size)
+        self.zoom_out_button.setEnabled(self._font_size > self._MIN_FONT_SIZE)
+        self.zoom_in_button.setEnabled(self._font_size < self._MAX_FONT_SIZE)
 
     def _set_editor_palette(self) -> None:
         palette = self.editor.palette()
@@ -232,6 +301,33 @@ class TextFileEditor(QtWidgets.QWidget):
         return file_path
 
 
+class MarkdownFileEditor(TextFileEditor):
+    """Edit Markdown with a live rendered preview."""
+
+    def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
+        super().__init__(parent)
+        self.highlighter.set_language("markdown")
+        self.preview = QtWidgets.QTextBrowser()
+        self.preview.setReadOnly(True)
+        self.preview.setOpenExternalLinks(True)
+
+        editor_index = self._layout.indexOf(self.editor)
+        self._layout.removeWidget(self.editor)
+        splitter = QtWidgets.QSplitter(self)
+        splitter.addWidget(self.editor)
+        splitter.addWidget(self.preview)
+        self._layout.insertWidget(editor_index, splitter)
+        self.editor.textChanged.connect(self._update_preview)
+
+    def set_text(self, text: str, path: Optional[str] = None) -> None:
+        super().set_text(text, path)
+        self.highlighter.set_language("markdown")
+        self._update_preview()
+
+    def _update_preview(self) -> None:
+        self.preview.document().setMarkdown(self.text())
+
+
 class JsonFileEditor(TextFileEditor):
     """A JSON editor with highlighting, formatting, and a parsed tree view."""
 
@@ -245,13 +341,28 @@ class JsonFileEditor(TextFileEditor):
         self.tree.setAlternatingRowColors(True)
         self.tree.setMinimumWidth(220)
 
-        splitter = QtWidgets.QSplitter()
+        self.format_json_button = QtWidgets.QToolButton(self)
+        self.format_json_button.setText("Format JSON")
+        self.format_json_button.setToolTip("Pretty-format valid JSON")
+        self.format_json_button.setAccessibleName("Format JSON")
+        self.format_json_button.setEnabled(False)
+        self.format_json_button.clicked.connect(self.format_json)
+        self._toolbar_layout.insertWidget(0, self.format_json_button)
+        self.validation_changed.connect(self._set_format_button_enabled)
+
+        layout = self._layout
+        editor_index = layout.indexOf(self.editor)
+        layout.removeWidget(self.editor)
+
+        splitter = QtWidgets.QSplitter(self)
         splitter.addWidget(self.editor)
         splitter.addWidget(self.tree)
-        self.layout().replaceWidget(self.editor, splitter)
-        self.editor.setParent(splitter)
+        layout.insertWidget(editor_index, splitter)
         self.editor.textChanged.connect(self._update_tree)
         self._update_tree()
+
+    def _set_format_button_enabled(self, is_valid: bool, _message: str) -> None:
+        self.format_json_button.setEnabled(is_valid)
 
     def set_text(self, text: str, path: Optional[str] = None) -> None:
         super().set_text(text, path)
