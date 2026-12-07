@@ -14,6 +14,8 @@ from qimview.cache                  import ImageCache, FileCache
 from qimview.image_readers          import gb_image_reader
 from typing                         import Optional, Any, Dict
 from .imcomp_config                 import ImCompConfig
+from .text_viewers                  import JsonFileEditor, TextFileComparison
+from .text_viewers                  import TextFileEditor
 # Only enable vlc player for windows by default
 
 userconf = ImCompConfig.user_config()
@@ -92,6 +94,24 @@ class ParallelImageRead:
 class EmptyIconProvider(QtWidgets.QFileIconProvider):
     def icon(self, _):
         return QtGui.QIcon()
+
+
+class FileSystemSortProxyModel(QtCore.QSortFilterProxyModel):
+    """Sort QFileSystemModel's displayed modification date chronologically."""
+
+    DATE_MODIFIED_COLUMN = 3
+
+    def lessThan(self, left, right):
+        if left.column() == self.DATE_MODIFIED_COLUMN:
+            model = self.sourceModel()
+            if isinstance(model, QtWidgets.QFileSystemModel):
+                left_date = model.fileInfo(left).lastModified()
+                right_date = model.fileInfo(right).lastModified()
+                if left_date != right_date:
+                    return left_date < right_date
+
+        return super().lessThan(left, right)
+
 
 class ImCompWindow(QtWidgets.QMainWindow):
 
@@ -213,6 +233,7 @@ class ImCompWindow(QtWidgets.QMainWindow):
         self.multiviews : dict[QtWidgets.QWidget, MultiView] = {}
         # Current MultiView
         self.multiview : MultiView | None = None
+        self.text_tabs : dict[QtWidgets.QWidget, str] = {}
 
         self._folder_select            : QtWidgets.QComboBox = QtWidgets.QComboBox()
 
@@ -220,6 +241,10 @@ class ImCompWindow(QtWidgets.QMainWindow):
         self.option_menu = self.menuBar().addMenu(self.tr('File'))
         read_menu = self.option_menu.addAction(self.tr('Read file'))
         read_menu.triggered.connect(self.read_file)
+        open_text_menu = self.option_menu.addAction(self.tr('Open text or JSON file'))
+        open_text_menu.triggered.connect(self.open_text_file_dialog)
+        compare_text_menu = self.option_menu.addAction(self.tr('Compare text files'))
+        compare_text_menu.triggered.connect(self.compare_text_files_dialog)
         write_menu = self.option_menu.addAction(self.tr('Write file'))
         write_menu.triggered.connect(self.write_file)
         write_menu = self.option_menu.addAction(self.tr('Reload'))
@@ -366,6 +391,75 @@ class ImCompWindow(QtWidgets.QMainWindow):
         fname = QtWidgets.QFileDialog.getOpenFileName(None, 'Read contents from file',
                                                   self.default_report_file, 'Json (*.json)')
         self.read_report(fname[0])
+
+    @staticmethod
+    def _is_text_file(filename: str) -> bool:
+        return os.path.splitext(filename)[1].lower() in {
+            '.txt', '.json', '.cfg', '.ini', '.log', '.md', '.csv',
+            '.xml', '.yaml', '.yml', '.py', '.cmake', '.h', '.hpp',
+            '.c', '.cpp',
+        }
+
+    def open_text_file_dialog(self):
+        filename, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            self.tr('Open text or JSON file'),
+            '',
+            self.tr('Text and JSON files (*.txt *.json *.cfg *.ini *.log *.md *.csv '
+                    '*.xml *.yaml *.yml *.py *.cmake *.h *.hpp *.c *.cpp);;All files (*)'),
+        )
+        if filename:
+            self.open_text_file(filename)
+
+    def open_text_file(self, filename: str):
+        editor = JsonFileEditor() if filename.lower().endswith('.json') else TextFileEditor()
+        try:
+            editor.load_file(filename)
+        except (RuntimeError, ValueError) as error:
+            QtWidgets.QMessageBox.critical(self, self.tr('Open text file'), str(error))
+            return None
+        tab_index = self.right_tabs_widget.insertTab(
+            self.right_tabs_widget.count() - 1,
+            editor,
+            os.path.basename(filename),
+        )
+        self.right_tabs_widget.setCurrentIndex(tab_index)
+        self.text_tabs[editor] = filename
+        return editor
+
+    def compare_text_files_dialog(self):
+        filenames, _ = QtWidgets.QFileDialog.getOpenFileNames(
+            self,
+            self.tr('Select two text files to compare'),
+            '',
+            self.tr('Text and JSON files (*.txt *.json *.cfg *.ini *.log *.md *.csv '
+                    '*.xml *.yaml *.yml *.py *.cmake *.h *.hpp *.c *.cpp);;All files (*)'),
+        )
+        if len(filenames) != 2:
+            if filenames:
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    self.tr('Compare text files'),
+                    self.tr('Select exactly two files.'),
+                )
+            return
+        self.compare_text_files(filenames[0], filenames[1])
+
+    def compare_text_files(self, left_filename: str, right_filename: str):
+        comparison = TextFileComparison()
+        try:
+            comparison.load_files(left_filename, right_filename)
+        except RuntimeError as error:
+            QtWidgets.QMessageBox.critical(self, self.tr('Compare text files'), str(error))
+            return None
+        tab_index = self.right_tabs_widget.insertTab(
+            self.right_tabs_widget.count() - 1,
+            comparison,
+            f'{os.path.basename(left_filename)} \u2194 {os.path.basename(right_filename)}',
+        )
+        self.right_tabs_widget.setCurrentIndex(tab_index)
+        self.text_tabs[comparison] = left_filename
+        return comparison
 
     def reload(self):
         self.fill_data()
@@ -518,6 +612,10 @@ class ImCompWindow(QtWidgets.QMainWindow):
     def close_tab(self, index:int):
         tab = self.right_tabs_widget.widget(index)
         self.right_tabs_widget.removeTab(index)
+        self.text_tabs.pop(tab, None)
+        if tab not in self.multiviews:
+            tab.deleteLater()
+            return
         self.multiviews.pop(tab)
         current_widget = self.right_tabs_widget.currentWidget()
         if current_widget in self.multiviews:
@@ -583,7 +681,12 @@ class ImCompWindow(QtWidgets.QMainWindow):
         # *.ARW sony raw image format
 
         extension_list = gb_image_reader.extensions()
-        extension_list.extend(['*.MP4','*.360'])
+        extension_list.extend([
+            '*.pdf',
+            '*.MP4', '*.360', '*.txt', '*.json', '*.cfg', '*.ini', '*.log',
+            '*.md', '*.csv', '*.xml', '*.yaml', '*.yml', '*.py', '*.cmake',
+            '*.h', '*.hpp', '*.c', '*.cpp',
+        ])
         full_list = []
         for e in extension_list:
             if e.lower() not in full_list:
@@ -596,7 +699,7 @@ class ImCompWindow(QtWidgets.QMainWindow):
         self.filesystem_tree = QtWidgets.QTreeView()
 
         # To enable sorting
-        self.proxy_model =  QtCore.QSortFilterProxyModel(self)
+        self.proxy_model =  FileSystemSortProxyModel(self)
         self.proxy_model.setSourceModel(self.model)
 
         self.filesystem_tree.setModel(self.proxy_model)
@@ -674,11 +777,15 @@ class ImCompWindow(QtWidgets.QMainWindow):
         main_layout.addWidget(splitter)
         self.main_widget.setLayout(main_layout)
         self.setCentralWidget(self.main_widget)
-        self.print_log("update_layout done")
 
     def _set_user_filters(self):
         extension_list = gb_image_reader.extensions()
-        extension_list.extend(['*.MP4','*.360'])
+        extension_list.extend([
+            '*.pdf',
+            '*.MP4', '*.360', '*.txt', '*.json', '*.cfg', '*.ini', '*.log',
+            '*.md', '*.csv', '*.xml', '*.yaml', '*.yml', '*.py', '*.cmake',
+            '*.h', '*.hpp', '*.c', '*.cpp',
+        ])
         full_list = []
         if self._file_filters_include_default.isChecked():
             for e in extension_list:
@@ -776,6 +883,14 @@ class ImCompWindow(QtWidgets.QMainWindow):
         gc.collect()
         flist = files if type(files)==list else list(files.values())
         nb_selections = len(flist)
+        text_files = [filename for filename in flist if self._is_text_file(filename)]
+        if len(text_files) == nb_selections and nb_selections in (1, 2):
+            if nb_selections == 1:
+                self.open_text_file(text_files[0])
+            else:
+                self.compare_text_files(text_files[0], text_files[1])
+            return
+
         # TODO: improve this part
         def is_video(f):
             return f.lower().endswith("mp4") or f.lower().endswith(".360")
@@ -865,4 +980,3 @@ class ImCompWindow(QtWidgets.QMainWindow):
         set column color for QTable
         """
         self.table_widget.update_colors(self.statusBar(), self.setProgress)
-

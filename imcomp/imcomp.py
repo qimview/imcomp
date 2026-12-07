@@ -47,7 +47,7 @@ def main():
 						help="Viewer mode, qt: standard qt display, gl: use opengl,  shader: enable opengl with "
 							 "shaders")
 	parser.add_argument('--profile', action='store_true', help="Profile code with cProfile")
-	parser.add_argument('--ext', nargs='+', default=['.jpg', '.png'], help="List of image extensions")
+	parser.add_argument('--ext', nargs='+', default=['.jpg', '.png', '.pdf'], help="List of image extensions")
 	parser.add_argument('--sets', nargs='+', default=[],
 	                    help="List of of image sets, each image set is defined as name:dir:suffix, this parameter"
 	                         "replacess directory_list and suffix_list options")

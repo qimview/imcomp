@@ -10,3 +10,4 @@ _*
 *.egg-info
 # Package builds
 dist/
+build/
