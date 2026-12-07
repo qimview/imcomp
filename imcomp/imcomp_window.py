@@ -14,7 +14,7 @@ from qimview.cache                  import ImageCache, FileCache
 from qimview.image_readers          import gb_image_reader
 from typing                         import Optional, Any, Dict
 from .imcomp_config                 import ImCompConfig
-from .text_viewers                  import JsonFileEditor, TextFileComparison
+from .text_viewers                  import JsonFileEditor, MarkdownFileEditor, TextFileComparison
 from .text_viewers                  import TextFileEditor
 # Only enable vlc player for windows by default
 
@@ -234,6 +234,10 @@ class ImCompWindow(QtWidgets.QMainWindow):
         # Current MultiView
         self.multiview : MultiView | None = None
         self.text_tabs : dict[QtWidgets.QWidget, str] = {}
+        self.text_editor_tab: Optional[QtWidgets.QWidget] = None
+        self.text_editor_layout: Optional[QtWidgets.QVBoxLayout] = None
+        self.text_editor: Optional[TextFileEditor] = None
+        self.text_editor_filename: Optional[str] = None
 
         self._folder_select            : QtWidgets.QComboBox = QtWidgets.QComboBox()
 
@@ -395,7 +399,7 @@ class ImCompWindow(QtWidgets.QMainWindow):
     @staticmethod
     def _is_text_file(filename: str) -> bool:
         return os.path.splitext(filename)[1].lower() in {
-            '.txt', '.json', '.cfg', '.ini', '.log', '.md', '.csv',
+            '.txt', '.json', '.cfg', '.ini', '.log', '.md', '.markdown', '.csv',
             '.xml', '.yaml', '.yml', '.py', '.cmake', '.h', '.hpp',
             '.c', '.cpp',
         }
@@ -405,26 +409,85 @@ class ImCompWindow(QtWidgets.QMainWindow):
             self,
             self.tr('Open text or JSON file'),
             '',
-            self.tr('Text and JSON files (*.txt *.json *.cfg *.ini *.log *.md *.csv '
+            self.tr('Text and JSON files (*.txt *.json *.cfg *.ini *.log *.md *.markdown *.csv '
                     '*.xml *.yaml *.yml *.py *.cmake *.h *.hpp *.c *.cpp);;All files (*)'),
         )
         if filename:
             self.open_text_file(filename)
 
     def open_text_file(self, filename: str):
-        editor = JsonFileEditor() if filename.lower().endswith('.json') else TextFileEditor()
+        filename = os.path.abspath(filename)
+        extension = os.path.splitext(filename)[1].lower()
+        editor_class = {
+            '.json': JsonFileEditor,
+            '.md': MarkdownFileEditor,
+            '.markdown': MarkdownFileEditor,
+        }.get(extension, TextFileEditor)
+        if self.text_editor_tab is None or self.right_tabs_widget.indexOf(self.text_editor_tab) < 0:
+            self.text_editor_tab = QtWidgets.QWidget()
+            self.text_editor_layout = QtWidgets.QVBoxLayout(self.text_editor_tab)
+            self.text_editor_layout.setContentsMargins(0, 0, 0, 0)
+            tab_index = max(0, self.right_tabs_widget.count() - 1)
+            self.right_tabs_widget.insertTab(tab_index, self.text_editor_tab, "Text")
+            self.text_editor = None
+            self.text_editor_filename = None
+
+        if self.text_editor_filename == filename and self.text_editor is not None:
+            self.right_tabs_widget.setCurrentWidget(self.text_editor_tab)
+            return self.text_editor
+
+        candidate = editor_class()
         try:
-            editor.load_file(filename)
+            candidate.load_file(filename)
         except (RuntimeError, ValueError) as error:
+            candidate.deleteLater()
             QtWidgets.QMessageBox.critical(self, self.tr('Open text file'), str(error))
             return None
-        tab_index = self.right_tabs_widget.insertTab(
-            self.right_tabs_widget.count() - 1,
-            editor,
-            os.path.basename(filename),
-        )
+
+        current_editor = self.text_editor
+        if current_editor is not None and current_editor.is_modified:
+            current_filename = str(current_editor.path) if current_editor.path else "current file"
+            buttons = (
+                QtWidgets.QMessageBox.StandardButton.Save
+                | QtWidgets.QMessageBox.StandardButton.Discard
+                | QtWidgets.QMessageBox.StandardButton.Cancel
+            )
+            answer = QtWidgets.QMessageBox.question(
+                self,
+                self.tr("Unsaved text changes"),
+                self.tr(f"Save changes to {current_filename} before opening another file?"),
+                buttons,
+                QtWidgets.QMessageBox.StandardButton.Cancel,
+            )
+            if answer == QtWidgets.QMessageBox.StandardButton.Save:
+                try:
+                    current_editor.save_file()
+                except (RuntimeError, ValueError) as error:
+                    candidate.deleteLater()
+                    QtWidgets.QMessageBox.critical(self, self.tr('Save text file'), str(error))
+                    return None
+            elif answer != QtWidgets.QMessageBox.StandardButton.Discard:
+                candidate.deleteLater()
+                return None
+
+        same_editor_type = current_editor is not None and type(current_editor) is editor_class
+        if same_editor_type:
+            current_editor.set_text(candidate.text(), filename)
+            candidate.deleteLater()
+            editor = current_editor
+        else:
+            if current_editor is not None:
+                self.text_editor_layout.removeWidget(current_editor)
+                current_editor.deleteLater()
+            self.text_editor_layout.addWidget(candidate)
+            editor = candidate
+
+        self.text_editor = editor
+        self.text_editor_filename = filename
+        self.text_tabs[self.text_editor_tab] = filename
+        tab_index = self.right_tabs_widget.indexOf(self.text_editor_tab)
+        self.right_tabs_widget.setTabText(tab_index, os.path.basename(filename))
         self.right_tabs_widget.setCurrentIndex(tab_index)
-        self.text_tabs[editor] = filename
         return editor
 
     def compare_text_files_dialog(self):
@@ -432,7 +495,7 @@ class ImCompWindow(QtWidgets.QMainWindow):
             self,
             self.tr('Select two text files to compare'),
             '',
-            self.tr('Text and JSON files (*.txt *.json *.cfg *.ini *.log *.md *.csv '
+            self.tr('Text and JSON files (*.txt *.json *.cfg *.ini *.log *.md *.markdown *.csv '
                     '*.xml *.yaml *.yml *.py *.cmake *.h *.hpp *.c *.cpp);;All files (*)'),
         )
         if len(filenames) != 2:
@@ -613,6 +676,11 @@ class ImCompWindow(QtWidgets.QMainWindow):
         tab = self.right_tabs_widget.widget(index)
         self.right_tabs_widget.removeTab(index)
         self.text_tabs.pop(tab, None)
+        if tab is self.text_editor_tab:
+            self.text_editor_tab = None
+            self.text_editor_layout = None
+            self.text_editor = None
+            self.text_editor_filename = None
         if tab not in self.multiviews:
             tab.deleteLater()
             return
@@ -684,7 +752,7 @@ class ImCompWindow(QtWidgets.QMainWindow):
         extension_list.extend([
             '*.pdf',
             '*.MP4', '*.360', '*.txt', '*.json', '*.cfg', '*.ini', '*.log',
-            '*.md', '*.csv', '*.xml', '*.yaml', '*.yml', '*.py', '*.cmake',
+            '*.md', '*.markdown', '*.csv', '*.xml', '*.yaml', '*.yml', '*.py', '*.cmake',
             '*.h', '*.hpp', '*.c', '*.cpp',
         ])
         full_list = []
@@ -783,7 +851,7 @@ class ImCompWindow(QtWidgets.QMainWindow):
         extension_list.extend([
             '*.pdf',
             '*.MP4', '*.360', '*.txt', '*.json', '*.cfg', '*.ini', '*.log',
-            '*.md', '*.csv', '*.xml', '*.yaml', '*.yml', '*.py', '*.cmake',
+            '*.md', '*.markdown', '*.csv', '*.xml', '*.yaml', '*.yml', '*.py', '*.cmake',
             '*.h', '*.hpp', '*.c', '*.cpp',
         ])
         full_list = []
@@ -852,9 +920,10 @@ class ImCompWindow(QtWidgets.QMainWindow):
 
     def set_image_selection(self, files: list | dict ):
         nb_selections = len(files)
-        # Change tab to images only if we are in videos tab
-        if self.right_tabs_widget.currentWidget() == self.video_tab:
-            self.right_tabs_widget.setCurrentWidget(self.multiview_widget)
+        for tab, multiview in self.multiviews.items():
+            if multiview is self.multiview:
+                self.right_tabs_widget.setCurrentWidget(tab)
+                break
         def get_name(path, maxlength=15):
             return os.path.splitext(os.path.basename(path))[0][-maxlength:]
 
