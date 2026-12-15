@@ -8,6 +8,26 @@ class EmptyIconProvider(QtWidgets.QFileIconProvider):
     def icon(self, _):
         return QtGui.QIcon()
 
+
+class FileSystemSortProxyModel(QtCore.QSortFilterProxyModel):
+    """Sort modification dates chronologically instead of by display text."""
+
+    DATE_MODIFIED_COLUMN = 3
+
+    def lessThan(self, left, right):
+        if left.column() == self.DATE_MODIFIED_COLUMN:
+            model = self.sourceModel()
+            if isinstance(model, QtWidgets.QFileSystemModel):
+                left_date = model.fileInfo(left).lastModified()
+                right_date = model.fileInfo(right).lastModified()
+                left_timestamp = left_date.toMSecsSinceEpoch()
+                right_timestamp = right_date.toMSecsSinceEpoch()
+                if left_timestamp != right_timestamp:
+                    return left_timestamp < right_timestamp
+
+        return super().lessThan(left, right)
+
+
 class FileSystemWidget:
     
     def __init__(self,  params: dict[str, Any], selection_callback: Callable):
@@ -87,7 +107,7 @@ class FileSystemWidget:
         self.filesystem_tree = QtWidgets.QTreeView()
 
         # To enable sorting
-        self.proxy_model =  QtCore.QSortFilterProxyModel()
+        self.proxy_model = FileSystemSortProxyModel()
         self.proxy_model.setSourceModel(self.model)
 
         self.filesystem_tree.setModel(self.proxy_model)
