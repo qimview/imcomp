@@ -16,15 +16,9 @@ from typing                         import Optional, Any, Dict
 from .imcomp_config                 import ImCompConfig
 from .text_viewers                  import JsonFileEditor, MarkdownFileEditor, TextFileComparison
 from .text_viewers                  import TextFileEditor
-# Only enable vlc player for windows by default
+from .filesystem_widget             import FileSystemWidget
 
 userconf = ImCompConfig.user_config()
-try:
-    use_vlc_player = userconf.get_boolean('VIDEOPLAYER','UseVLC')
-    print(f"use_vlc_player {use_vlc_player}")
-except Exception as e:
-    print(f"Failed to get UseVLC config {e}")
-    use_vlc_player = False # sys.platform == "win32"
 
 try:
     from qimview.video_player.video_player_av import VideoPlayerAV as VideoPlayer
@@ -238,8 +232,6 @@ class ImCompWindow(QtWidgets.QMainWindow):
         self.text_editor_layout: Optional[QtWidgets.QVBoxLayout] = None
         self.text_editor: Optional[TextFileEditor] = None
         self.text_editor_filename: Optional[str] = None
-
-        self._folder_select            : QtWidgets.QComboBox = QtWidgets.QComboBox()
 
     def create_menu(self):
         self.option_menu = self.menuBar().addMenu(self.tr('File'))
@@ -569,14 +561,6 @@ class ImCompWindow(QtWidgets.QMainWindow):
         self.image1[diff_name] = image1
         self.image2[diff_name] = image2
 
-    def folder_select_changed(self, pos):
-        current_text = self._folder_select.currentText()
-        if current_text.lower() == "root":
-            current_index = QtCore.QModelIndex()
-        else:
-            current_index = self.model.index(self._folder_select.currentText())
-        self.filesystem_tree.setRootIndex(self.proxy_model.mapFromSource(current_index))
-
     def set_next_row(self):
         # selected_ranges = self.table_widget.selectedRanges()
         # new_ranges = []
@@ -601,14 +585,9 @@ class ImCompWindow(QtWidgets.QMainWindow):
             # Set focus to widget under cursor
             widget = QtWidgets.QApplication.instance().widgetAt(QtGui.QCursor.pos())
             if widget: widget.setFocus()
-        if self.left_tabs_widget.currentWidget() == self.folder_tab_widget:
-            nextIndex = self.filesystem_tree.indexBelow(self.filesystem_tree.currentIndex())
-            while nextIndex.flags() != QtGui.Qt.ItemFlag.NoItemFlags and not nextIndex.flags()&QtGui.Qt.ItemFlag.ItemIsEnabled:
-                nextIndex = self.filesystem_tree.indexBelow(nextIndex)
-            if nextIndex.flags() != QtGui.Qt.ItemFlag.NoItemFlags:
-                self.filesystem_tree.setCurrentIndex(nextIndex)
-                widget = QtWidgets.QApplication.instance().widgetAt(QtGui.QCursor.pos())
-                if widget: widget.setFocus()
+        if self.left_tabs_widget.currentWidget() == self._filesystems_widget:
+            for n in range(self._nb_filesystem_widgets):
+                self._filesystem_widget_array[n].set_next_row()
 
     def set_previous_row(self):
         # Check which tab is active: spreadsheet or filesystem
@@ -617,14 +596,9 @@ class ImCompWindow(QtWidgets.QMainWindow):
             # Set focus to widget under cursor
             widget = QtWidgets.QApplication.instance().widgetAt(QtGui.QCursor.pos())
             if widget: widget.setFocus()
-        if self.left_tabs_widget.currentWidget() == self.folder_tab_widget:
-            nextIndex = self.filesystem_tree.indexAbove(self.filesystem_tree.currentIndex())
-            while nextIndex.flags() != QtGui.Qt.ItemFlag.NoItemFlags and not nextIndex.flags()&QtGui.Qt.ItemFlag.ItemIsEnabled:
-                nextIndex = self.filesystem_tree.indexAbove(nextIndex)
-            if nextIndex.flags() != QtGui.Qt.ItemFlag.NoItemFlags:
-                self.filesystem_tree.setCurrentIndex(nextIndex)
-                widget = QtWidgets.QApplication.instance().widgetAt(QtGui.QCursor.pos())
-                if widget: widget.setFocus()
+        if self.left_tabs_widget.currentWidget() == self._filesystems_widget:
+            for n in range(self._nb_filesystem_widgets):
+                self._filesystem_widget_array[n].set_previous_row()
 
     def new_multiview_widget(self):
         # --- create multiview tab
@@ -696,98 +670,18 @@ class ImCompWindow(QtWidgets.QMainWindow):
         self.left_tabs_widget = QtWidgets.QTabWidget()
         # --- Table tab
         self.left_tabs_widget.addTab(self.table_widget, 'table')
-
-        # --- folder tab
-        folder_tab_widget = QtWidgets.QWidget()
         self._vertical_layout = QtWidgets.QVBoxLayout()
-        folder_tab_widget.setLayout(self._vertical_layout)
+        self._filesystems_widget = QtWidgets.QWidget()
+        self._filesystems_widget.setLayout(self._vertical_layout)
 
-        # user paths
-        user_path = os.path.expanduser('~')
-        std_paths = [os.path.expanduser('~'), os.getcwd()]
-        # picture path
-        picture_path = os.path.join(user_path, "Pictures")
-        if os.path.isdir(picture_path):
-            std_paths.append(picture_path)
-
-        # command line folders paths
-        sets_folders = []
-        for image_set in self.params['image_sets']:
-            dir = image_set['directory']
-            if dir not in sets_folders:
-                sets_folders.append(dir)
-
-        # --- root folder selection
-        self._folder_select.setMaximumWidth(int(self.width()/3))
-        self._folder_select.addItems(sets_folders)
-        self._folder_select.addItems(std_paths)
-        self._folder_select.addItem("Root")
-        self._folder_select.currentIndexChanged.connect(self.folder_select_changed)
-        self._user_filters = QtWidgets.QLineEdit()
-        self._vertical_layout.addWidget(self._folder_select)
-        self._vertical_layout.addWidget(self._user_filters)
-        self._checkboxes_layout = QtWidgets.QHBoxLayout()
-
-        self._file_filters_disables_cb : QtWidgets.QCheckBox = QtWidgets.QCheckBox("Filter disables")
-        self._checkboxes_layout.addWidget(self._file_filters_disables_cb)
-        self._file_filters_disables_cb.clicked.connect(self._set_user_filters)
-
-        self._file_filters_include_default : QtWidgets.QCheckBox = QtWidgets.QCheckBox("include default")
-        self._checkboxes_layout.addWidget(self._file_filters_include_default)
-        self._file_filters_include_default.clicked.connect(self._set_user_filters)
-
-        self._vertical_layout.addLayout(self._checkboxes_layout)
-        self._user_filters.textEdited.connect(self._set_user_filters)
-
-        # --- filesystem tree view/model
-        self.model : QtWidgets.QFileSystemModel = QtWidgets.QFileSystemModel()
-        # Set user home directory as root
-        #print(f"set model root path to {user_path}")
-        self.model.setRootPath(user_path)
-        # self.model.setFilters(QDir::Files | QDir::AllDirs | QDir::NoDotAndDotDot)
-        # *.dxr DXO image format
-        # *.ARW sony raw image format
-
-        extension_list = gb_image_reader.extensions()
-        extension_list.extend([
-            '*.pdf',
-            '*.MP4', '*.360', '*.txt', '*.json', '*.cfg', '*.ini', '*.log',
-            '*.md', '*.markdown', '*.csv', '*.xml', '*.yaml', '*.yml', '*.py', '*.cmake',
-            '*.h', '*.hpp', '*.c', '*.cpp',
-        ])
-        full_list = []
-        for e in extension_list:
-            if e.lower() not in full_list:
-                full_list.append(f'*{e}')
-            if e.upper() not in full_list:
-                full_list.append(f'*{e}')
-
-        self.model.setNameFilters(full_list)
-        self.model.setIconProvider(EmptyIconProvider())
-        self.filesystem_tree = QtWidgets.QTreeView()
-
-        # To enable sorting
-        self.proxy_model =  FileSystemSortProxyModel(self)
-        self.proxy_model.setSourceModel(self.model)
-
-        self.filesystem_tree.setModel(self.proxy_model)
-        self.filesystem_tree.setUniformRowHeights(True)
-
-        print(f" root index is {self.filesystem_tree.rootIndex()}")
-        self.filesystem_tree.setRootIndex(self.proxy_model.mapFromSource(self.model.index(self._folder_select.currentText())))
-
-        self.filesystem_tree.setAnimated(False)
-        self.filesystem_tree.setIndentation(20)
-        self.filesystem_tree.setSortingEnabled(True)
-        self.filesystem_tree.setWindowTitle("Dir View")
-        # self.filesystem_tree.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectItems)
-        self.filesystem_tree.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.filesystem_tree.selectionModel().selectionChanged.connect( self.on_filesystem_selection_changed)
-
-        self._vertical_layout.addWidget(self.filesystem_tree)
-
-        self.left_tabs_widget.addTab(folder_tab_widget, 'File System')
-        self.folder_tab_widget = folder_tab_widget
+        self._nb_filesystem_widgets = max(1,len(self.params['directory_list']))
+        self._filesystem_widget_array = []
+        for n in range(self._nb_filesystem_widgets):
+            self._filesystem_widget_array.append(FileSystemWidget(self.params, self.on_selection))
+            self._filesystem_widget_array[n].create()
+            self._vertical_layout.addWidget(self._filesystem_widget_array[n].widget)
+        
+        self.left_tabs_widget.addTab(self._filesystems_widget, 'File System')
 
         # ----- Right widget -----
         self.right_tabs_widget = QtWidgets.QTabWidget()
@@ -845,46 +739,6 @@ class ImCompWindow(QtWidgets.QMainWindow):
         main_layout.addWidget(splitter)
         self.main_widget.setLayout(main_layout)
         self.setCentralWidget(self.main_widget)
-
-    def _set_user_filters(self):
-        extension_list = gb_image_reader.extensions()
-        extension_list.extend([
-            '*.pdf',
-            '*.MP4', '*.360', '*.txt', '*.json', '*.cfg', '*.ini', '*.log',
-            '*.md', '*.markdown', '*.csv', '*.xml', '*.yaml', '*.yml', '*.py', '*.cmake',
-            '*.h', '*.hpp', '*.c', '*.cpp',
-        ])
-        full_list = []
-        if self._file_filters_include_default.isChecked():
-            for e in extension_list:
-                if e.lower() not in full_list:
-                    full_list.append(f'*{e}')
-                if e.upper() not in full_list:
-                    full_list.append(f'*{e}')
-
-        user_filters = self._user_filters.text()
-        if user_filters != "":
-            for f in user_filters.split(';'):
-                full_list.append(f)
-        self.model.setNameFilters(full_list)
-        self.model.setNameFilterDisables(self._file_filters_disables_cb.isChecked())
-        self.proxy_model.setSourceModel(self.model)
-        self.filesystem_tree.setModel(self.proxy_model)
-        self.filesystem_tree.setRootIndex(self.proxy_model.mapFromSource(self.model.index(self._folder_select.currentText())))
-
-    def on_filesystem_selection_changed(self, selected, deselected):
-        #print("selectedIndexes ", self.filesystem_tree.selectedIndexes())
-        selection_list = self.filesystem_tree.selectedIndexes()
-        #print("selection_list size {}".format(len(selection_list)))
-        file_list = []
-        for index in selection_list:
-            selected = index
-            indexItem = self.proxy_model.index(selected.row(), 0, selected.parent())  # print(indexItem)
-            filePath = self.model.filePath(self.proxy_model.mapToSource(indexItem))
-            if filePath not in file_list:
-                file_list.append(filePath)
-        print(f"file_list {file_list}")
-        self.on_selection(file_list)
 
     def on_selection(self, file_list):
         self.set_selection(file_list)
